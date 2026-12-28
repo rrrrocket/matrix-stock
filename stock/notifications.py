@@ -52,6 +52,11 @@ def _message_for_order(order):
         ).order_by("warehouse__name")
         warehouses = "、".join(f"{_clean(row.warehouse.name)} {row.on_hand}" for row in stock)
         lines.append(f"{_clean(line.sku)}：本单待出库 {line.remaining_quantity}，自有仓合计 {total}（{warehouses}）")
+        for part in line.bundle_components:
+            lines.append(f"组合子件 {_clean(part['component_sku'])} · 来自 {_clean(part['parent_sku'])} "
+                         f"{part['parent_quantity']} 套 × {part['units_per_bundle']} 件")
+        if line.bundle_components and line.direct_quantity:
+            lines.append(f"另有单独下单 {line.direct_quantity} 件")
     if len(matched) > 20:
         lines.append(f"另有 {len(matched) - 20} 个货号，请进入库存系统查看")
     lines.append("请优先核对自有仓；只有确认出库后才扣减库存。")

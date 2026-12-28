@@ -24,6 +24,8 @@
 
 ERP 对 `POST /api/orders/` 发送完整订单快照，HTTP 头 `X-Stock-Key` 使用 `STOCK_ERP_API_KEY`。请求只包含库存业务需要的字段，不传客户个人信息：
 
+组合 SKU 按子件的仓库货号收单。每项的 `quantity` 已包含组合子件，不再额外累加。可选的 `bundle_components` 数组记录每个子件来源，包含组合货号 `parent_sku`、子件货号 `component_sku`、套数 `parent_quantity`、每套件数 `units_per_bundle` 和本子件总数 `quantity`。同仓库货号的普通件数等于该行总数减去各子件数量之和。
+
 ERP 还必须发送已绑定 Stock 账号的 `X-Stock-User-Id`。订单和只读货号目录都按该账号隔离；相同仓库编码、货号和订单号可在不同账号下分别使用。
 
 ```json

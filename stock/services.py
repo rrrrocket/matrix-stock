@@ -346,6 +346,27 @@ def _required_text(payload, key, max_length):
     return value
 
 
+def _bundle_components(row, quantity):
+    parts = row.get("bundle_components", [])
+    if not isinstance(parts, list):
+        raise StockError("组合子件明细必须是列表")
+    total = 0
+    for part in parts:
+        if not isinstance(part, dict):
+            raise StockError("组合子件明细格式无效")
+        sets = _positive_int(part.get("parent_quantity"), "组合套数")
+        units = _positive_int(part.get("units_per_bundle"), "每套件数")
+        count = _positive_int(part.get("quantity"), "子件数量")
+        total += count
+        if sets * units != count or total > quantity:
+            raise StockError("组合子件数量与订单不符")
+        yield {
+            "parent_sku": _required_text(part, "parent_sku", 200),
+            "component_sku": _required_text(part, "component_sku", 200),
+            "quantity": count, "parent_quantity": sets, "units_per_bundle": units,
+        }
+
+
 @transaction.atomic
 def upsert_external_order(payload, *, owner_id):
     if not isinstance(payload, dict):
@@ -364,12 +385,15 @@ def upsert_external_order(payload, *, owner_id):
     if not isinstance(rows, list) or not rows:
         raise StockError("items必须是非空列表")
     quantities = defaultdict(int)
+    components = defaultdict(list)
     images = {}
     for row in rows:
         if not isinstance(row, dict):
             raise StockError("订单商品格式无效")
         sku = normalize_sku(row.get("sku"))
-        quantities[sku] += _positive_int(row.get("quantity"), "订单数量")
+        quantity = _positive_int(row.get("quantity"), "订单数量")
+        quantities[sku] += quantity
+        components[sku].extend(_bundle_components(row, quantity))
         image_url = str(row.get("image_url") or "").strip()
         if not image_url or len(image_url) > 1000 or any(ord(char) < 32 for char in image_url):
             continue
@@ -411,13 +435,14 @@ def upsert_external_order(payload, *, owner_id):
     for sku, quantity in quantities.items():
         line, line_created = OrderLine.objects.get_or_create(
             order=order, sku=sku,
-            defaults={"image_url": images.get(sku, ""), "quantity": quantity},
+            defaults={"image_url": images.get(sku, ""), "quantity": quantity, "bundle_components": components[sku]},
         )
         if not line_created:
             line.quantity = quantity
+            line.bundle_components = components[sku]
             line.image_url = images.get(sku, "")
             line.is_present = True
-            line.save(update_fields=["quantity", "image_url", "is_present"])
+            line.save(update_fields=["quantity", "bundle_components", "image_url", "is_present"])
     sync_alert_for_order(order)
     return order, created
 

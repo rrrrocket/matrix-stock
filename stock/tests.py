@@ -782,6 +782,42 @@ class StockFlowTests(TestCase):
         self.assertEqual(order.snapshot_version, 2)
         self.assertEqual(line.outbound_quantity, 2)
 
+    def test_order_keeps_component_sources_separate_from_direct_units(self):
+        from .notifications import _message_for_order
+        part = {"parent_sku": "KIT-1", "component_sku": "PART-A", "parent_quantity": 2,
+                "units_per_bundle": 2, "quantity": 4}
+        self.payload.update(version=1, items=[
+            {"sku": "SKU-1", "quantity": 4, "bundle_components": [part]},
+            {"sku": "SKU-1", "quantity": 1},
+        ])
+        with patch.dict(os.environ, {"STOCK_ERP_API_KEY": "test-key"}):
+            response = self.client.post(reverse("order_webhook"), data=json.dumps(self.payload),
+                                        content_type="application/json", HTTP_X_STOCK_KEY="test-key",
+                                        HTTP_X_STOCK_USER_ID=str(self.user.pk))
+        self.assertEqual(response.status_code, 200)
+        order = ExternalOrder.objects.get(pk=response.json()["id"])
+        line = order.lines.get()
+        self.assertEqual((line.quantity, line.direct_quantity, line.remaining_quantity), (5, 1, 5))
+        self.assertEqual(line.bundle_components, [part])
+        self.assertIn("组合子件 PART-A · 来自 KIT-1", _message_for_order(order))
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("orders"))
+        self.assertContains(response, "含组合子件")
+        self.assertContains(response, "组合 KIT-1 · 子件 PART-A · 2 套 × 2 件 = 4 件")
+        self.assertContains(response, "另有单独下单 1 件")
+        self.payload.update(version=2, items=[{"sku": "SKU-1", "quantity": 5}])
+        upsert_external_order(self.payload, owner_id=self.user.pk)
+        line.refresh_from_db()
+        self.assertEqual(line.bundle_components, [])
+
+    def test_invalid_component_quantity_rejected_before_order_write(self):
+        part = {"parent_sku": "KIT-1", "component_sku": "A", "parent_quantity": 2, "units_per_bundle": 2, "quantity": 4}
+        for parts in ([dict(part, quantity=3)], [part, part], [None], {}):
+            self.payload["items"][0]["bundle_components"] = parts
+            with self.assertRaises(StockError):
+                upsert_external_order(self.payload, owner_id=self.user.pk)
+        self.assertFalse(ExternalOrder.objects.exists())
+
     def test_webhook_requires_configured_key(self):
         with patch.dict(os.environ, {"STOCK_ERP_API_KEY": "test-key"}):
             response = self.client.post(reverse("order_webhook"), data=json.dumps(self.payload), content_type="application/json")

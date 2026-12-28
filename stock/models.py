@@ -88,6 +88,7 @@ class OrderLine(models.Model):
     order = models.ForeignKey(ExternalOrder, on_delete=models.PROTECT, related_name="lines")
     sku = models.CharField("订单货号", max_length=150)
     image_url = models.URLField("商品主图", max_length=1000, blank=True)
+    bundle_components = models.JSONField("组合子件明细", default=list, blank=True)
     quantity = models.PositiveIntegerField("订单数量", validators=[MinValueValidator(1)])
     outbound_quantity = models.PositiveIntegerField("已出库数量", default=0)
     is_skipped = models.BooleanField("暂不处理", default=False)
@@ -96,6 +97,10 @@ class OrderLine(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["order", "sku"], name="unique_order_sku")]
         ordering = ["id"]
+
+    @property
+    def direct_quantity(self):
+        return self.quantity - sum(part["quantity"] for part in self.bundle_components)
 
     @property
     def remaining_quantity(self):
