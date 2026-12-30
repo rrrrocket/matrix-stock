@@ -1,5 +1,3 @@
-{% if order.is_partial %}
-  <a class="pill attention order-scope" href="{% url 'order_detail' order.pk %}" title="查看整单商品">{{ order.stock_scope_label }} <span aria-hidden="true">›</span></a>
-{% elif order.stock_scope_label %}
-  <span class="pill order-scope">{{ order.stock_scope_label }}</span>
+{% if order.stock_scope_label %}
+  <a class="pill order-scope{% if order.is_partial %} attention{% endif %}" href="{% url 'order_detail' order.pk %}" title="查看整单商品">{{ order.stock_scope_label }} <span aria-hidden="true">›</span></a>
 {% endif %}

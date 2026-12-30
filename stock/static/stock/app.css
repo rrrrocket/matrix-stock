@@ -28,8 +28,17 @@ input[type="number"][name="unit_cost"]{-moz-appearance:textfield;appearance:text
 .compact-row .pill{align-self:flex-start;white-space:normal;overflow-wrap:anywhere}
 .order-main>.order-scope{margin-top:8px}
 @media(max-width:1100px){.order-summary{flex:0 1 auto;width:100%}}
-a.order-scope:hover,a.order-scope:focus-visible{background:#ffe8bc;text-decoration:none}
-.compact-row a.order-scope span{color:inherit}
+a.order-scope:is(:hover,:focus-visible){background:#deedff;text-decoration:none}
+a.order-scope.attention:is(:hover,:focus-visible){background:#ffe8bc}
+.pending-order{padding:16px 0;font-size:13px;overflow-wrap:anywhere}
+.pending-order+.pending-order{border-top:1px solid #edf1f5}
+.pending-order:first-child{padding-top:0}
+.pending-order:last-child{padding-bottom:0}
+.pending-order header,.pending-product{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
+.pending-order header>a,.pending-product strong{white-space:nowrap}
+.pending-product{margin-top:10px}
+.pending-product a{color:inherit;font-weight:600}
+.pending-product strong{font-variant-numeric:tabular-nums}
 .order-heading{overflow-wrap:anywhere;flex-wrap:wrap}
 .original-items{margin-bottom:20px}
 .original-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto 90px;align-items:center;gap:16px;padding:12px 0;border-top:1px solid #edf1f6;font-size:13px}

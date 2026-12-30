@@ -9,8 +9,45 @@
   <a class="card metric metric-link" href="{% url 'warehouses' %}"><span>启用仓库</span><strong>{{ warehouse_count }}</strong></a>
 </div>
 <div class="section-grid">
-  <section class="card panel"><div class="panel-head"><div><h2>优先处理 <span class="pill">{{ pending_count }} 条</span></h2>{% if pending_count > pending_rows|length %}<p>当前展示 {{ pending_rows|length }} 条，共 {{ pending_count }} 条待处理，请点击“查看全部”处理其余商品。</p>{% endif %}</div><a href="{% url 'orders' %}">查看全部 →</a></div>
-    {% if pending_rows %}<div class="compact-list">{% for line in pending_rows %}<div class="compact-row"><div><b>{{ line.sku }}</b>{% include "stock/order_scope.html" with order=line.order %}{% if line.bundle_components %}<span>{% if line.direct_quantity %}含{% endif %}组合子件 · {% for part in line.bundle_components %}{{ part.parent_sku }} × {{ part.parent_quantity }} 套{% if not forloop.last %}、{% endif %}{% endfor %}</span>{% endif %}<span>{{ line.order.store_name }} · {{ line.order.external_order_id }} · 下单时间 {{ line.order.ordered_at|date:"Y-m-d H:i"|default:"—" }}</span></div><div class="right"><strong>需 {{ line.remaining_quantity }} / 有 {{ line.total_available }}</strong><a href="{% url 'order_detail' line.order_id %}#line-{{ line.pk }}">去出库</a></div></div>{% endfor %}</div>{% else %}<div class="empty">暂无可处理订单</div>{% endif %}
+  <section class="card panel">
+    {% regroup pending_rows by order as pending_orders %}
+    <div class="panel-head">
+      <div>
+        <h2>优先处理 <span class="pill">{{ pending_order_count }} 单</span></h2>
+        {% if pending_order_count > pending_orders|length %}<p>当前展示 {{ pending_orders|length }} 单，共 {{ pending_order_count }} 单待处理。</p>{% endif %}
+      </div>
+      <a href="{% url 'orders' %}">查看全部 →</a>
+    </div>
+    <div class="compact-list">
+      {% for group in pending_orders %}
+        {% with order=group.grouper %}
+          {% url 'order_detail' order.pk as detail_url %}
+          <article class="pending-order">
+            <header>
+              <div class="order-title">
+                <a href="{{ detail_url }}"><b>{{ order.external_order_id }}</b></a>
+                {% include "stock/order_scope.html" %}
+              </div>
+              <a href="{{ detail_url }}#line-{{ group.list.0.pk }}">去出库</a>
+            </header>
+            <div class="order-meta">{{ order.store_name }} · 下单时间 {{ order.ordered_at|date:"Y-m-d H:i"|default:"—" }}</div>
+            {% for line in group.list %}
+              <div class="pending-product">
+                <div>
+                  <a href="{{ detail_url }}#line-{{ line.pk }}">{{ line.sku }}</a>
+                  {% if line.bundle_components %}
+                    <div class="order-meta">{% if line.direct_quantity %}含{% endif %}组合子件 · {% for part in line.bundle_components %}{{ part.parent_sku }} × {{ part.parent_quantity }} 套{% if not forloop.last %}、{% endif %}{% endfor %}</div>
+                  {% endif %}
+                </div>
+                <strong>需 {{ line.remaining_quantity }} / 有 {{ line.total_available }}</strong>
+              </div>
+            {% endfor %}
+          </article>
+        {% endwith %}
+      {% empty %}
+        <div class="empty">暂无可处理订单</div>
+      {% endfor %}
+    </div>
   </section>
   <section class="card panel"><div class="panel-head"><h2>最近库存变动</h2><a href="{% url 'movements' %}">查看流水 →</a></div>
     {% if recent_movements %}<div class="compact-list">{% for movement in recent_movements %}<div class="compact-row"><div><b>{{ movement.item.sku }}</b><span>{{ movement.warehouse.name }} · {{ movement.get_movement_type_display }}</span></div><div class="right"><strong class="{% if movement.quantity_change > 0 %}positive{% else %}negative{% endif %}">{{ movement.quantity_change|stringformat:'+d' }}</strong><small>{{ movement.created_at|date:'m-d H:i' }}</small></div></div>{% endfor %}</div>{% else %}<div class="empty">还没有出入库记录</div>{% endif %}

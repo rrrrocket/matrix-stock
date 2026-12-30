@@ -529,7 +529,7 @@ class StockFlowTests(TestCase):
         upsert_external_order(payload, owner_id=self.user.pk)
         self.client.force_login(self.user)
         response = self.client.get(reverse("orders"))
-        self.assertContains(response, "posting-1 · 下单时间 2026-11-15 10:30")
+        self.assertContains(response, "posting-1</a> · 下单时间 2026-11-15 10:30")
 
     def test_order_can_resume_after_temporarily_skipping(self):
         order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
@@ -862,7 +862,12 @@ class StockFlowTests(TestCase):
         upsert_external_order(dict(self.payload, order_id="posting-10"), owner_id=self.user.pk)
         self.client.force_login(self.user)
         url = reverse("order_detail", args=[order.pk])
-        self.assertContains(self.client.get(reverse("dashboard")), f'href="{url}#line-{line.pk}">去出库')
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertContains(dashboard, f'href="{url}#line-{line.pk}">去出库')
+        self.assertContains(dashboard, f'href="{url}"><b>posting-1</b>')
+        self.assertContains(dashboard, 'class="pending-order"', count=3)
+        self.assertNotContains(dashboard, 'class="pill order-scope')
+        self.assertContains(self.client.get(reverse("orders")), f'href="{url}">posting-1</a>')
         response = self.client.get(url)
         self.assertNotContains(response, "另一家店")
         self.assertNotContains(response, "posting-10")
@@ -874,6 +879,29 @@ class StockFlowTests(TestCase):
         self.assertRedirects(self.client.post(reverse("outbound", args=[line.pk]), data), url)
         self.assertContains(self.client.get(url), "已出库 <strong>1</strong>")
         callback.assert_called_once()
+
+    def test_dashboard_groups_all_pending_skus_and_limits_by_order(self):
+        self.client.force_login(self.user)
+        record_inbound(warehouse_id=self.a.pk, sku="SKU-2", quantity=4, operator=self.user)
+        for index in range(9):
+            payload = dict(self.payload, order_id=f"FULL-{index}", order_sku_count=2, matched_sku_count=2,
+                           items=[{"sku": "SKU-1", "quantity": 1}, {"sku": "SKU-2", "quantity": 3}])
+            latest, _ = upsert_external_order(payload, owner_id=self.user.pk)
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertEqual(dashboard.context["pending_order_count"], 9)
+        self.assertEqual(dashboard.context["pending_count"], 18)
+        self.assertContains(dashboard, "去出库", count=8)
+        self.assertContains(dashboard, "多 SKU", count=8)
+        self.assertContains(dashboard, "FULL-8", count=1)
+        self.assertNotContains(dashboard, "FULL-0")
+        self.assertContains(dashboard, 'class="pending-product"', count=16)
+        url = reverse("order_detail", args=[latest.pk])
+        self.assertContains(dashboard, f'class="pill order-scope" href="{url}"')
+        for line in latest.lines.all():
+            self.assertContains(dashboard, f'href="{url}#line-{line.pk}">{line.sku}</a>')
+        detail = self.client.get(url)
+        self.assertNotContains(detail, "FULL-7")
+        self.assertContains(detail, 'class="order-row"', count=2)
 
     def test_coverage_requires_a_valid_pair_and_is_optional_for_legacy_orders(self):
         for counts in ({"order_sku_count": 2}, {"matched_sku_count": 1},

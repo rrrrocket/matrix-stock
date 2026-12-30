@@ -14,7 +14,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
 from django.db import transaction
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -61,7 +61,7 @@ def _inventory_rows(owner, query="", warehouse_id=""):
     return balances.order_by("item__sku", "warehouse__name")[:500]
 
 
-def _order_rows(owner, status_filter="open", query="", *, order=None):
+def _order_lines(owner, status_filter="open", query="", *, order=None):
     lines = OrderLine.objects.select_related("order").defer("order__original_items").filter(
         order__owner=owner, is_present=True,
     )
@@ -81,8 +81,11 @@ def _order_rows(owner, status_filter="open", query="", *, order=None):
         lines = lines.filter(order__status__in=[ExternalOrder.Status.CANCELLED, ExternalOrder.Status.CLOSED])
     if query:
         lines = lines.filter(Q(sku__icontains=query) | Q(order__external_order_id__icontains=query) | Q(order__store_name__icontains=query))
-    lines = lines.order_by("-order__received_at", "-id")
-    lines = list(lines if order else lines[:250])
+    return lines.order_by("-order__received_at", "-order_id", "-id")
+
+
+def _with_stock(owner, lines):
+    lines = list(lines)
     skus = {line.sku for line in lines}
     stock_by_sku = defaultdict(list)
     for balance in StockBalance.objects.select_related("warehouse", "item").filter(warehouse__owner=owner, item__sku__in=skus, on_hand__gt=0, warehouse__is_active=True):
@@ -103,7 +106,11 @@ def _order_rows(owner, status_filter="open", query="", *, order=None):
 @staff_required
 @require_GET
 def dashboard(request):
-    rows = [line for line in _order_rows(request.user) if line.needs_action]
+    pending = _order_lines(request.user)
+    counts = pending.aggregate(lines=Count("pk"), orders=Count("order_id", distinct=True))
+    # Limit by order before loading its lines so an order never straddles the preview cutoff.
+    first_orders = pending.order_by("-order__received_at", "-order_id").values_list("order_id", flat=True).distinct()[:8]
+    rows = _with_stock(request.user, pending.filter(order_id__in=list(first_orders)))
     balances = StockBalance.objects.filter(warehouse__owner=request.user, on_hand__gt=0)
     stock_value = balances.aggregate(total=Sum(ExpressionWrapper(
         F("on_hand") * F("avg_unit_cost"),
@@ -115,8 +122,9 @@ def dashboard(request):
         "sku_count": balances.values("item_id").distinct().count(),
         "stock_total": balances.aggregate(total=Sum("on_hand"))["total"] or 0,
         "stock_value": stock_value,
-        "pending_count": len(rows),
-        "pending_rows": rows[:8],
+        "pending_count": counts["lines"],
+        "pending_order_count": counts["orders"],
+        "pending_rows": [line for line in rows if line.needs_action],
         "recent_movements": StockMovement.objects.select_related("warehouse", "item", "operator").filter(warehouse__owner=request.user)[:6],
     }
     return render(request, "stock/dashboard.html", context)
@@ -391,9 +399,7 @@ def orders(request):
     if status_filter not in {"open", "paused", "closed", "all"}:
         status_filter = "open"
     query = request.GET.get("q", "").strip()
-    rows = _order_rows(request.user, status_filter, query)
-    if status_filter == "open":
-        rows = [line for line in rows if line.remaining_quantity > 0]
+    rows = _with_stock(request.user, _order_lines(request.user, status_filter, query)[:250])
     return render(request, "stock/orders.html", {
         "active_nav": "orders", "lines": rows, "status_filter": status_filter, "query": query,
         "show_batch": status_filter == "open",
@@ -404,7 +410,7 @@ def orders(request):
 @require_GET
 def order_detail(request, order_id):
     order = get_object_or_404(ExternalOrder, pk=order_id, owner=request.user)
-    rows = _order_rows(request.user, order=order)
+    rows = _with_stock(request.user, _order_lines(request.user, order=order))
     return render(request, "stock/orders.html", {
         "active_nav": "orders", "lines": rows, "detail": order,
         "original_quantity": sum(item["quantity"] for item in order.original_items),
