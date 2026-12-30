@@ -172,13 +172,34 @@ def adjust_stock(*, warehouse_id, sku, new_quantity, note, operator=None, expect
     )
 
 
+def _tracking_number(value, *, allow_empty=False):
+    number = str(value or "").strip()
+    if (not number and not allow_empty) or len(number) > 200 or any(ord(char) < 32 for char in number):
+        raise StockError("请填写有效的国内快递单号（最多200字符）")
+    return number
+
+
+def save_tracking_draft(*, line_id, operator, value, version):
+    if value is None:
+        raise StockError("缺少快递单号草稿")
+    number = _tracking_number(value, allow_empty=True)
+    if not version or not version.isascii() or not version.isdecimal() or len(version) > 18:
+        raise StockError("草稿版本无效，请刷新页面")
+    # A late blur must not restore a used number after a partial shipment.
+    updated = OrderLine.objects.filter(
+        pk=line_id, order__owner=operator, order__status=ExternalOrder.Status.OPEN,
+        is_present=True, quantity__gt=F("outbound_quantity"), tracking_draft_version=int(version),
+    ).update(tracking_draft=number, tracking_draft_version=F("tracking_draft_version") + 1)
+    if not updated:
+        return None
+    return {"tracking_number": number, "version": int(version) + 1}
+
+
 @transaction.atomic
 def record_outbound(*, line_id, warehouse_id, quantity, tracking_number, operator, operation_id):
     warehouse_id = _positive_int(warehouse_id, "仓库ID")
     quantity = _positive_int(quantity, "出库数量")
-    tracking_number = str(tracking_number or "").strip()
-    if not tracking_number or len(tracking_number) > 200 or any(ord(char) < 32 for char in tracking_number):
-        raise StockError("请填写有效的国内快递单号（最多200字符）")
+    tracking_number = _tracking_number(tracking_number)
     try:
         operation_id = UUID(str(operation_id))
     except (TypeError, ValueError, AttributeError):
@@ -214,7 +235,8 @@ def record_outbound(*, line_id, warehouse_id, quantity, tracking_number, operato
     if not updated:
         raise StockError("仓库库存不足，请刷新页面")
     updated_line = OrderLine.objects.filter(pk=line.pk, quantity__gte=F("outbound_quantity") + quantity).update(
-        outbound_quantity=F("outbound_quantity") + quantity
+        outbound_quantity=F("outbound_quantity") + quantity,
+        tracking_draft="", tracking_draft_version=F("tracking_draft_version") + 1,
     )
     if not updated_line:
         raise StockError("订单剩余可出库数量已变化，请刷新页面")
@@ -472,7 +494,9 @@ def upsert_external_order(payload, *, owner_id):
         order.matched_sku_count = matched_count
         order.save(update_fields=["store_name", "status", "ordered_at", "snapshot_version",
                                   "order_sku_count", "matched_sku_count", "original_items", "updated_at"])
-    OrderLine.objects.filter(order=order).exclude(sku__in=quantities).update(is_present=False)
+    OrderLine.objects.filter(order=order, is_present=True).exclude(sku__in=quantities).update(
+        is_present=False, tracking_draft="", tracking_draft_version=F("tracking_draft_version") + 1,
+    )
     for sku, quantity in quantities.items():
         line, line_created = OrderLine.objects.get_or_create(
             order=order, sku=sku,
@@ -484,6 +508,11 @@ def upsert_external_order(payload, *, owner_id):
             line.image_url = images.get(sku, "")
             line.is_present = True
             line.save(update_fields=["quantity", "bundle_components", "image_url", "is_present"])
+    if not created:
+        obsolete = order.lines.filter(is_present=True)
+        if order.status == ExternalOrder.Status.OPEN:
+            obsolete = obsolete.filter(quantity__lte=F("outbound_quantity"))
+        obsolete.update(tracking_draft="", tracking_draft_version=F("tracking_draft_version") + 1)
     sync_alert_for_order(order)
     return order, created
 

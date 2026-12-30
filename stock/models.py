@@ -104,6 +104,8 @@ class OrderLine(models.Model):
     bundle_components = models.JSONField("组合子件明细", default=list, blank=True)
     quantity = models.PositiveIntegerField("订单数量", validators=[MinValueValidator(1)])
     outbound_quantity = models.PositiveIntegerField("已出库数量", default=0)
+    tracking_draft = models.CharField("国内快递单号草稿", max_length=200, blank=True, default="")
+    tracking_draft_version = models.PositiveBigIntegerField(default=0)
     is_skipped = models.BooleanField("暂不处理", default=False)
     is_present = models.BooleanField("仍在订单中", default=True)
 

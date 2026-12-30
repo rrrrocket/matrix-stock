@@ -90,6 +90,81 @@ const showInlineToast = (message, kind) => {
   setTimeout(() => toast.remove(), 4000);
 };
 
+// Keep one write in flight per order line, including across live-search replacements.
+const trackingDrafts = new Map();
+function renderTrackingDraft(draft) {
+  const { input, saved, value, error, saving } = draft;
+  const hint = input.form.querySelector(".tracking-draft");
+  const edited = input.value.trim() !== value;
+  hint.dataset.state = edited ? "" : error ? "error" : saving ? "saving" : "";
+  hint.textContent = edited ? "" : error || (saving ? "草稿保存中…" : saved ? "草稿已保存" : "");
+}
+
+async function saveTrackingDraft(input) {
+  const url = input.dataset.draftUrl;
+  const draft = trackingDrafts.get(url) || {
+    input, saved: input.defaultValue, version: input.dataset.draftVersion,
+  };
+  draft.value = input.value.trim();
+  input.value = draft.value;
+  if (draft.saving) return;
+  trackingDrafts.set(url, draft);
+  draft.error = "";
+  draft.saving = true;
+  try {
+    while (draft.saved !== draft.value) {
+      renderTrackingDraft(draft);
+      const response = await fetch(url, {
+        method: "POST", credentials: "same-origin", keepalive: true,
+        body: new URLSearchParams({
+          csrfmiddlewaretoken: draft.input.form.elements.namedItem("csrfmiddlewaretoken").value,
+          tracking_number: draft.value, version: draft.version,
+        }),
+      });
+      if (response.redirected) throw new Error("登录已过期，草稿未保存");
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "草稿保存失败，请重试");
+      draft.saved = result.tracking_number;
+      draft.version = String(result.version);
+      draft.input.defaultValue = draft.saved;
+      draft.input.dataset.draftVersion = draft.version;
+    }
+  } catch (error) {
+    draft.error = error instanceof TypeError || error instanceof SyntaxError ? "草稿保存失败，请重试" : error.message;
+    if (!draft.input.isConnected) showInlineToast(draft.error, "error");
+  } finally {
+    draft.saving = false;
+    renderTrackingDraft(draft);
+  }
+}
+
+document.addEventListener("input", (event) => {
+  const input = event.target;
+  if (input instanceof HTMLInputElement && input.dataset.draftUrl) {
+    input.form.querySelector(".tracking-draft").textContent = "";
+  }
+});
+document.addEventListener("focusout", (event) => {
+  const input = event.target;
+  if (input instanceof HTMLInputElement && input.dataset.draftUrl) saveTrackingDraft(input);
+});
+document.addEventListener("stock:search-updated", (event) => {
+  if (event.detail?.target !== "order-results") return;
+  document.querySelectorAll("input[data-draft-url]").forEach((input) => {
+    const draft = trackingDrafts.get(input.dataset.draftUrl);
+    if (!draft) return;
+    if (Number(input.dataset.draftVersion) > Number(draft.version)) {
+      trackingDrafts.delete(input.dataset.draftUrl);
+      return;
+    }
+    draft.input = input;
+    input.value = draft.value;
+    input.defaultValue = draft.saved;
+    input.dataset.draftVersion = draft.version;
+    renderTrackingDraft(draft);
+  });
+});
+
 const inventoryInlineFields = {
   "inventory-quantity-form": { input: "new_quantity", original: "expected_quantity", result: "quantity" },
   "inventory-cost-form": { input: "unit_cost", original: null, result: "unit_cost" },

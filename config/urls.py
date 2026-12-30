@@ -27,6 +27,7 @@ urlpatterns = [
     path("inventory/<int:balance_id>/cost/", views.update_inventory_cost, name="update_inventory_cost"),
     path("inventory/<int:balance_id>/note/", views.update_inventory_note, name="update_inventory_note"),
     path("inventory/<int:balance_id>/expiry/", views.update_inventory_expiry, name="update_inventory_expiry"),
+    path("orders/<int:line_id>/tracking-draft/", views.tracking_draft, name="tracking_draft"),
     path("orders/<int:line_id>/outbound/", views.outbound, name="outbound"),
     path("orders/outbound/batch/", views.batch_order_outbound, name="batch_order_outbound"),
     path("outbound/new/", views.manual_outbound, name="manual_outbound"),

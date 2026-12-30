@@ -81,6 +81,73 @@ class StockFlowTests(TestCase):
                 purpose="线下销售", recipient="", note="", operator=self.user, request_id=uuid.uuid4())
         self.assertFalse(OutboundDocument.objects.exists())
 
+    def test_tracking_draft_is_scoped_and_visible_in_list_and_detail_without_outbound(self):
+        self.payload["items"].append({"sku": "SKU-2", "quantity": 1})
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        other, _ = upsert_external_order(dict(self.payload, order_id="posting-2"), owner_id=self.user.pk)
+        line = order.lines.get(sku="SKU-1")
+        self.client.force_login(self.user)
+        url = reverse("tracking_draft", args=[line.pk])
+        before = StockMovement.objects.count()
+        with patch("stock.views.send_outbound_callback") as callback:
+            response = self.client.post(url, {"tracking_number": "  001234  ", "version": 0})
+            self.assertEqual(response.json(), {"tracking_number": "001234", "version": 1})
+            callback.assert_not_called()
+        self.assertEqual(StockMovement.objects.count(), before)
+        self.assertEqual(StockBalance.objects.get(warehouse=self.a, item__sku="SKU-1").on_hand, 3)
+        self.assertFalse(other.lines.exclude(tracking_draft="").exists())
+        self.assertFalse(order.lines.get(sku="SKU-2").tracking_draft)
+        upsert_external_order(dict(self.payload, version=2), owner_id=self.user.pk)
+        for page in (reverse("orders"), reverse("order_detail", args=[order.pk])):
+            self.assertContains(self.client.get(page), 'value="001234"', count=1)
+        self.assertEqual(self.client.post(url, {"tracking_number": "", "version": 1}).status_code, 200)
+        line.refresh_from_db()
+        self.assertEqual((line.tracking_draft, line.outbound_quantity), ("", 0))
+
+    def test_tracking_draft_rejects_foreign_invalid_and_stale_writes(self):
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        line = order.lines.get()
+        url = reverse("tracking_draft", args=[line.pk])
+        data = {"tracking_number": "YT-001", "version": 0}
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.client.force_login(get_user_model().objects.create_user(username="other", is_staff=True))
+        self.assertEqual(self.client.post(url, data).status_code, 404)
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        for invalid in ({"version": 0}, dict(data, version=-1), dict(data, tracking_number="x"*201),
+                        dict(data, tracking_number="A\nB")):
+            self.assertEqual(self.client.post(url, invalid).status_code, 400)
+        self.assertEqual(self.client.post(url, data).status_code, 200)
+        self.assertEqual(self.client.post(url, dict(data, tracking_number="stale")).status_code, 409)
+        line.refresh_from_db()
+        self.assertEqual(line.tracking_draft, "YT-001")
+        upsert_external_order(dict(self.payload, status="cancelled"), owner_id=self.user.pk)
+        line.refresh_from_db()
+        self.assertFalse(line.tracking_draft)
+        self.assertEqual(self.client.post(url, dict(data, version=line.tracking_draft_version)).status_code, 409)
+
+    def test_partial_outbound_clears_used_draft_and_rejects_late_blur(self):
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        line = order.lines.get()
+        url = reverse("tracking_draft", args=[line.pk])
+        self.client.force_login(self.user)
+        self.client.post(url, {"tracking_number": "YT-1", "version": 0})
+        row = dict(line_id=line.pk, warehouse_id=self.a.pk, quantity=1, tracking_number="YT-1",
+                   operation_id=str(uuid.uuid4()))
+        with self.assertRaises(OrderLine.DoesNotExist):
+            record_batch_order_outbound(rows=[row, dict(row, line_id=line.pk + 100, operation_id=str(uuid.uuid4()))],
+                                        operator=self.user)
+        line.refresh_from_db()
+        self.assertEqual(line.tracking_draft, "YT-1")
+        record_batch_order_outbound(rows=[row], operator=self.user)
+        line.refresh_from_db()
+        self.assertEqual((line.tracking_draft, line.remaining_quantity), ("", 4))
+        self.assertEqual(self.client.post(url, {"tracking_number": "YT-1", "version": 1}).status_code, 409)
+        self.assertEqual(self.client.post(url, {"tracking_number": "YT-2", "version": 2}).status_code, 200)
+        record_outbound(**row, operator=self.user)
+        line.refresh_from_db()
+        self.assertEqual(line.tracking_draft, "YT-2")
+
     def test_order_batch_records_movements_without_documents(self):
         for warehouse in (self.a, self.b):
             balance = StockBalance.objects.get(warehouse=warehouse, item__sku="SKU-1")

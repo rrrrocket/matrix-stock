@@ -25,7 +25,7 @@ from django.utils import timezone
 
 from .models import ErpLinkGrant, ExternalOrder, OrderLine, OutboundDocument, StockBalance, StockExpiryAlert, StockItem, StockMovement, StockNotificationSettings, Warehouse
 from .forms import StockRegistrationForm
-from .services import StockError, adjust_stock, parse_cost, parse_expiry_date, record_batch_inbound, record_inbound, record_manual_outbound, record_outbound, record_batch_order_outbound, upsert_external_order
+from .services import StockError, adjust_stock, parse_cost, parse_expiry_date, record_batch_inbound, record_inbound, record_manual_outbound, record_outbound, record_batch_order_outbound, save_tracking_draft, upsert_external_order
 from .erp_callback import send_outbound_callback
 from .notifications import parse_expiry_reminder_days
 
@@ -425,6 +425,23 @@ def _after_order_action(request, *, paused=False):
     if paused:
         return redirect(f"{reverse('orders')}?status=paused")
     return redirect("orders")
+
+
+@staff_required
+@require_POST
+def tracking_draft(request, line_id):
+    try:
+        saved = save_tracking_draft(
+            line_id=line_id, operator=request.user, value=request.POST.get("tracking_number"),
+            version=request.POST.get("version"),
+        )
+    except StockError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    if saved is None:
+        if not OrderLine.objects.filter(pk=line_id, order__owner=request.user).exists():
+            return JsonResponse({"error": "订单商品不存在"}, status=404)
+        return JsonResponse({"error": "草稿或订单已变化，请刷新后核对"}, status=409)
+    return JsonResponse(saved)
 
 
 @staff_required
