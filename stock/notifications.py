@@ -46,6 +46,8 @@ def _message_for_order(order):
     if not matched:
         return None
     lines = [f"店铺：{_clean(order.store_name)}\n订单：{_clean(order.external_order_id)}（{_clean(order.platform)}）"]
+    if order.stock_scope_label:
+        lines.append(order.stock_scope_label)
     for line, total in matched[:20]:
         stock = StockBalance.objects.select_related("warehouse").filter(
             warehouse__owner=order.owner, item__sku=line.sku, on_hand__gt=0, warehouse__is_active=True,

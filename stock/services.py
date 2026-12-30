@@ -374,6 +374,13 @@ def upsert_external_order(payload, *, owner_id):
     version = payload.get("version")
     if version is not None and (type(version) is not int or version <= 0):
         raise StockError("version必须是正整数")
+    order_count = matched_count = 0
+    if "order_sku_count" in payload or "matched_sku_count" in payload:
+        order_count = payload.get("order_sku_count")
+        matched_count = payload.get("matched_sku_count")
+        if (type(order_count) is not int or type(matched_count) is not int
+                or not 1 <= matched_count <= order_count <= 2147483647):
+            raise StockError("请同时提供原订单和自有仓备货 SKU 种数，备货种数须为正整数且不能超过原订单")
     platform = _required_text(payload, "platform", 40)
     store_external_id = _required_text(payload, "store_id", 80)
     store_name = _required_text(payload, "store_name", 150)
@@ -417,7 +424,8 @@ def upsert_external_order(payload, *, owner_id):
 
     order, created = ExternalOrder.objects.select_for_update().get_or_create(
         owner_id=owner_id, platform=platform, store_external_id=store_external_id, external_order_id=external_order_id,
-        defaults={"store_name": store_name, "status": status, "ordered_at": ordered_at, "snapshot_version": version or 0},
+        defaults={"store_name": store_name, "status": status, "ordered_at": ordered_at, "snapshot_version": version or 0,
+                  "order_sku_count": order_count, "matched_sku_count": matched_count},
     )
     if not created:
         if order.snapshot_version and version is None:
@@ -430,7 +438,10 @@ def upsert_external_order(payload, *, owner_id):
         order.status = status
         order.ordered_at = ordered_at or order.ordered_at
         order.snapshot_version = version or 0
-        order.save(update_fields=["store_name", "status", "ordered_at", "snapshot_version", "updated_at"])
+        order.order_sku_count = order_count
+        order.matched_sku_count = matched_count
+        order.save(update_fields=["store_name", "status", "ordered_at", "snapshot_version",
+                                  "order_sku_count", "matched_sku_count", "updated_at"])
     OrderLine.objects.filter(order=order).exclude(sku__in=quantities).update(is_present=False)
     for sku, quantity in quantities.items():
         line, line_created = OrderLine.objects.get_or_create(

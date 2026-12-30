@@ -71,6 +71,8 @@ class ExternalOrder(models.Model):
     store_name = models.CharField("店铺", max_length=150)
     external_order_id = models.CharField("平台订单号", max_length=150)
     status = models.CharField("状态", max_length=16, choices=Status.choices, default=Status.OPEN)
+    order_sku_count = models.PositiveIntegerField("原订单 SKU 种数", default=0)
+    matched_sku_count = models.PositiveIntegerField("自有仓备货 SKU 种数", default=0)
     snapshot_version = models.PositiveBigIntegerField("ERP快照版本", default=0)
     ordered_at = models.DateTimeField("下单时间", null=True, blank=True)
     received_at = models.DateTimeField(auto_now_add=True)
@@ -79,6 +81,16 @@ class ExternalOrder(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["owner", "platform", "store_external_id", "external_order_id"], name="unique_owner_external_order")]
         ordering = ["-received_at", "-id"]
+
+    @property
+    def is_partial(self):
+        return 0 < self.matched_sku_count < self.order_sku_count
+
+    @property
+    def stock_scope_label(self):
+        if self.is_partial:
+            return f"多 SKU · 部分备货（{self.matched_sku_count}/{self.order_sku_count}）"
+        return "多 SKU" if self.order_sku_count > 1 else ""
 
     def __str__(self):
         return f"{self.platform} / {self.store_name} / {self.external_order_id}"

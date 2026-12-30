@@ -782,6 +782,43 @@ class StockFlowTests(TestCase):
         self.assertEqual(order.snapshot_version, 2)
         self.assertEqual(line.outbound_quantity, 2)
 
+    @patch.dict(os.environ, {"STOCK_ERP_API_KEY": "test-key"})
+    def test_partial_order_label_and_replenishment_preserve_outbound(self):
+        from .notifications import _message_for_order
+        self.payload.update(version=1, order_sku_count=3, matched_sku_count=2)
+        for _ in range(2):
+            response = self.client.post(reverse("order_webhook"), data=json.dumps(self.payload),
+                                        content_type="application/json", HTTP_X_STOCK_KEY="test-key",
+                                        HTTP_X_STOCK_USER_ID=str(self.user.pk))
+            self.assertEqual(response.status_code, 200)
+        order = ExternalOrder.objects.get()
+        label = "多 SKU · 部分备货（2/3）"
+        self.assertIn(label, _message_for_order(order))
+        self.client.force_login(self.user)
+        for page in ("orders", "dashboard"):
+            self.assertContains(self.client.get(reverse(page)), label)
+        line = order.lines.get()
+        record_outbound(line_id=line.pk, warehouse_id=self.a.pk, quantity=2, tracking_number="YT123",
+                        operator=self.user, operation_id=uuid.uuid4())
+        self.payload.update(version=2, matched_sku_count=3)
+        self.payload["items"].append({"sku": "SKU-2", "quantity": 1})
+        updated, created = upsert_external_order(self.payload, owner_id=self.user.pk)
+        self.assertFalse(created)
+        self.assertEqual(updated.stock_scope_label, "多 SKU")
+        self.assertNotContains(self.client.get(reverse("orders")), label)
+        line.refresh_from_db()
+        self.assertEqual((line.outbound_quantity, line.remaining_quantity), (2, 3))
+
+    def test_coverage_requires_a_valid_pair_and_is_optional_for_legacy_orders(self):
+        for counts in ({"order_sku_count": 2}, {"matched_sku_count": 1},
+                       {"order_sku_count": 2, "matched_sku_count": 3},
+                       {"order_sku_count": 2, "matched_sku_count": True},
+                       {"order_sku_count": 2, "matched_sku_count": 0}):
+            with self.assertRaises(StockError):
+                upsert_external_order({**self.payload, **counts}, owner_id=self.user.pk)
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        self.assertEqual(order.stock_scope_label, "")
+
     def test_order_keeps_component_sources_separate_from_direct_units(self):
         from .notifications import _message_for_order
         part = {"parent_sku": "KIT-1", "component_sku": "PART-A", "parent_quantity": 2,
