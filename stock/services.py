@@ -367,6 +367,41 @@ def _bundle_components(row, quantity):
         }
 
 
+def _item_image(row):
+    url = str(row.get("image_url") or "").strip()
+    if not url or len(url) > 1000 or any(ord(char) < 32 for char in url):
+        return ""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    if parsed.scheme in {"http", "https"} and parsed.netloc and not parsed.username and not parsed.password:
+        return url
+    return ""
+
+
+def _original_items(payload, order_count, matched_count):
+    # This summary never creates stock lines, allocations or movements.
+    if "original_items" not in payload:
+        return []
+    rows = payload["original_items"]
+    if not isinstance(rows, list) or len(rows) != order_count:
+        raise StockError("原订单明细与 SKU 种数不符")
+    items = []
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("matched")) is not bool:
+            raise StockError("原订单商品格式无效")
+        items.append({
+            "sku": _required_text(row, "sku", 500),
+            "name": str(row.get("name") or "").strip()[:500],
+            "quantity": _positive_int(row.get("quantity"), "原订单商品数量"),
+            "matched": row["matched"], "image_url": _item_image(row),
+        })
+    if sum(item["matched"] for item in items) != matched_count:
+        raise StockError("原订单明细与自有仓备货种数不符")
+    return items
+
+
 @transaction.atomic
 def upsert_external_order(payload, *, owner_id):
     if not isinstance(payload, dict):
@@ -401,16 +436,10 @@ def upsert_external_order(payload, *, owner_id):
         quantity = _positive_int(row.get("quantity"), "订单数量")
         quantities[sku] += quantity
         components[sku].extend(_bundle_components(row, quantity))
-        image_url = str(row.get("image_url") or "").strip()
-        if not image_url or len(image_url) > 1000 or any(ord(char) < 32 for char in image_url):
-            continue
-        try:
-            parsed_image = urlsplit(image_url)
-        except ValueError:
-            continue
-        if (parsed_image.scheme in {"http", "https"} and parsed_image.netloc
-                and not parsed_image.username and not parsed_image.password):
+        image_url = _item_image(row)
+        if image_url:
             images.setdefault(sku, image_url)
+    original_items = _original_items(payload, order_count, matched_count)
     ordered_at = payload.get("ordered_at")
     if ordered_at:
         if not isinstance(ordered_at, str):
@@ -425,7 +454,7 @@ def upsert_external_order(payload, *, owner_id):
     order, created = ExternalOrder.objects.select_for_update().get_or_create(
         owner_id=owner_id, platform=platform, store_external_id=store_external_id, external_order_id=external_order_id,
         defaults={"store_name": store_name, "status": status, "ordered_at": ordered_at, "snapshot_version": version or 0,
-                  "order_sku_count": order_count, "matched_sku_count": matched_count},
+                  "order_sku_count": order_count, "matched_sku_count": matched_count, "original_items": original_items},
     )
     if not created:
         if order.snapshot_version and version is None:
@@ -438,10 +467,11 @@ def upsert_external_order(payload, *, owner_id):
         order.status = status
         order.ordered_at = ordered_at or order.ordered_at
         order.snapshot_version = version or 0
+        order.original_items = original_items
         order.order_sku_count = order_count
         order.matched_sku_count = matched_count
         order.save(update_fields=["store_name", "status", "ordered_at", "snapshot_version",
-                                  "order_sku_count", "matched_sku_count", "updated_at"])
+                                  "order_sku_count", "matched_sku_count", "original_items", "updated_at"])
     OrderLine.objects.filter(order=order).exclude(sku__in=quantities).update(is_present=False)
     for sku, quantity in quantities.items():
         line, line_created = OrderLine.objects.get_or_create(

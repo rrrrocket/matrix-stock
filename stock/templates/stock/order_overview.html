@@ -1,0 +1,31 @@
+<div class="page-heading order-heading">
+  <div>
+    <h1>订单 {{ detail.external_order_id }}</h1>
+    <p>{{ detail.store_name }} · {{ detail.platform|upper }} · 下单时间 {{ detail.ordered_at|date:"Y-m-d H:i"|default:"—" }}</p>
+  </div>
+  {% if detail.status != "open" %}<span class="pill muted">{{ detail.get_status_display }}</span>{% endif %}
+</div>
+{% if detail.is_partial %}
+<section class="card panel original-items">
+  <div class="panel-head">
+    <div>
+      <h2>整单商品</h2>
+      {% if detail.original_items %}<p>{{ detail.order_sku_count }} 种 SKU · 共 {{ original_quantity }} 件</p>{% endif %}
+    </div>
+    <span class="pill attention">{{ detail.stock_scope_label }}</span>
+  </div>
+  {% for item in detail.original_items %}
+    <div class="original-item">
+      {% include "stock/order_photo.html" with line=item %}
+      <div class="order-main">
+        <div class="order-title"><b>{{ item.sku }}</b></div>
+        {% if item.name %}<div class="order-meta">{{ item.name }}</div>{% endif %}
+      </div>
+      <strong>× {{ item.quantity }}</strong>
+      {% if item.matched %}<span class="pill success">自有仓备货</span>{% else %}<span class="pill muted">未匹配</span>{% endif %}
+    </div>
+  {% empty %}
+    <p class="subtle">这笔订单尚未同步整单明细，当前仅能查看自有仓备货商品。</p>
+  {% endfor %}
+</section>
+{% endif %}

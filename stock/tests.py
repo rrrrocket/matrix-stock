@@ -809,6 +809,72 @@ class StockFlowTests(TestCase):
         line.refresh_from_db()
         self.assertEqual((line.outbound_quantity, line.remaining_quantity), (2, 3))
 
+    def test_partial_order_overview_is_read_only_and_owner_scoped(self):
+        self.payload.update(version=1, order_sku_count=2, matched_sku_count=1, original_items=[
+            {"sku": "ERP-1", "quantity": 5, "name": "已匹配商品", "matched": True},
+            {"sku": "ERP-2", "quantity": 3, "name": "外部商品", "matched": False,
+             "image_url": "javascript:alert(1)", "private": "not stored"},
+        ])
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        self.assertEqual(order.lines.count(), 1)
+        self.assertFalse(StockItem.objects.filter(sku="ERP-2").exists())
+        self.assertNotIn("private", order.original_items[1])
+        self.assertEqual(order.original_items[1]["image_url"], "")
+        self.client.force_login(self.user)
+        target = reverse("order_detail", args=[order.pk])
+        for page in ("dashboard", "orders"):
+            self.assertContains(self.client.get(reverse(page)), f'href="{target}"')
+        detail = self.client.get(target)
+        self.assertContains(detail, "外部商品")
+        self.assertContains(detail, "共 8 件")
+        self.assertContains(detail, "未匹配")
+        self.assertContains(detail, 'class="outbound-form"', count=1)
+        self.assertNotContains(detail, 'data-sku="ERP-2"')
+        self.assertNotContains(detail, 'data-live-search')
+        other = get_user_model().objects.create_user(username="other", is_staff=True)
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(target).status_code, 404)
+
+    def test_partial_summary_follows_snapshot_version_and_validates_counts(self):
+        self.payload.update(version=1, order_sku_count=2, matched_sku_count=1)
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        self.client.force_login(self.user)
+        url = reverse("order_detail", args=[order.pk])
+        self.assertContains(self.client.get(url), "尚未同步整单明细")
+        rows = [{"sku": "SKU-1", "quantity": 5, "matched": True}, {"sku": "OTHER", "quantity": 1, "matched": False}]
+        for invalid in [None, rows[:1], rows + [rows[0]], [rows[0], rows[0]], [rows[0], dict(rows[1], matched="false")]]:
+            with self.assertRaises(StockError):
+                upsert_external_order(dict(self.payload, version=2, original_items=invalid), owner_id=self.user.pk)
+        upsert_external_order(dict(self.payload, original_items=rows), owner_id=self.user.pk)
+        order.refresh_from_db()
+        self.assertFalse(order.original_items)
+        upsert_external_order(dict(self.payload, version=2, original_items=rows), owner_id=self.user.pk)
+        self.assertContains(self.client.get(url), "OTHER")
+        upsert_external_order(dict(self.payload, version=3, matched_sku_count=2), owner_id=self.user.pk)
+        order.refresh_from_db()
+        self.assertFalse(order.original_items)
+
+    @patch("stock.views.send_outbound_callback", return_value=True)
+    def test_dashboard_targets_one_order_and_actions_stay_there(self, callback):
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        line = order.lines.get()
+        upsert_external_order(dict(self.payload, store_id="19", store_name="另一家店"), owner_id=self.user.pk)
+        upsert_external_order(dict(self.payload, order_id="posting-10"), owner_id=self.user.pk)
+        self.client.force_login(self.user)
+        url = reverse("order_detail", args=[order.pk])
+        self.assertContains(self.client.get(reverse("dashboard")), f'href="{url}#line-{line.pk}">去出库')
+        response = self.client.get(url)
+        self.assertNotContains(response, "另一家店")
+        self.assertNotContains(response, "posting-10")
+        self.assertEqual([row.pk for row in response.context["lines"]], [line.pk])
+        data = {"detail_id": order.pk}
+        for action in ("skip_order_line", "resume_order_line"):
+            self.assertRedirects(self.client.post(reverse(action, args=[line.pk]), data), url)
+        data.update(warehouse_id=self.a.pk, quantity=1, tracking_number="TEST", operation_id=uuid.uuid4())
+        self.assertRedirects(self.client.post(reverse("outbound", args=[line.pk]), data), url)
+        self.assertContains(self.client.get(url), "已出库 <strong>1</strong>")
+        callback.assert_called_once()
+
     def test_coverage_requires_a_valid_pair_and_is_optional_for_legacy_orders(self):
         for counts in ({"order_sku_count": 2}, {"matched_sku_count": 1},
                        {"order_sku_count": 2, "matched_sku_count": 3},

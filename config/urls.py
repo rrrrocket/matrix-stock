@@ -18,6 +18,7 @@ urlpatterns = [
     path("warehouses/notifications/", views.update_notification_settings, name="update_notification_settings"),
     path("inventory/", views.inventory, name="inventory"),
     path("orders/", views.orders, name="orders"),
+    path("orders/<int:order_id>/", views.order_detail, name="order_detail"),
     path("movements/", views.movements, name="movements"),
     path("movements/<int:movement_id>/retry-callback/", views.retry_outbound_callback, name="retry_outbound_callback"),
     path("inventory/inbound/", views.inbound, name="inbound"),

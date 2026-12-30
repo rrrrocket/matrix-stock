@@ -61,9 +61,13 @@ def _inventory_rows(owner, query="", warehouse_id=""):
     return balances.order_by("item__sku", "warehouse__name")[:500]
 
 
-def _order_rows(owner, status_filter="open", query=""):
-    lines = OrderLine.objects.select_related("order").filter(order__owner=owner, is_present=True)
-    if status_filter == "open":
+def _order_rows(owner, status_filter="open", query="", *, order=None):
+    lines = OrderLine.objects.select_related("order").defer("order__original_items").filter(
+        order__owner=owner, is_present=True,
+    )
+    if order is not None:
+        lines = lines.filter(order=order)
+    elif status_filter == "open":
         available_skus = StockBalance.objects.filter(
             warehouse__owner=owner, warehouse__is_active=True, on_hand__gt=0,
         ).values("item__sku")
@@ -77,7 +81,8 @@ def _order_rows(owner, status_filter="open", query=""):
         lines = lines.filter(order__status__in=[ExternalOrder.Status.CANCELLED, ExternalOrder.Status.CLOSED])
     if query:
         lines = lines.filter(Q(sku__icontains=query) | Q(order__external_order_id__icontains=query) | Q(order__store_name__icontains=query))
-    lines = list(lines.order_by("-order__received_at", "-id")[:250])
+    lines = lines.order_by("-order__received_at", "-id")
+    lines = list(lines if order else lines[:250])
     skus = {line.sku for line in lines}
     stock_by_sku = defaultdict(list)
     for balance in StockBalance.objects.select_related("warehouse", "item").filter(warehouse__owner=owner, item__sku__in=skus, on_hand__gt=0, warehouse__is_active=True):
@@ -391,7 +396,29 @@ def orders(request):
         rows = [line for line in rows if line.remaining_quantity > 0]
     return render(request, "stock/orders.html", {
         "active_nav": "orders", "lines": rows, "status_filter": status_filter, "query": query,
+        "show_batch": status_filter == "open",
     })
+
+
+@staff_required
+@require_GET
+def order_detail(request, order_id):
+    order = get_object_or_404(ExternalOrder, pk=order_id, owner=request.user)
+    rows = _order_rows(request.user, order=order)
+    return render(request, "stock/orders.html", {
+        "active_nav": "orders", "lines": rows, "detail": order,
+        "original_quantity": sum(item["quantity"] for item in order.original_items),
+        "show_batch": sum(line.needs_action for line in rows) > 1,
+    })
+
+
+def _after_order_action(request, *, paused=False):
+    target = request.POST.get("detail_id", "")
+    if target.isascii() and target.isdecimal() and len(target) <= 19 and int(target) < 2**63:
+        return redirect("order_detail", order_id=int(target))
+    if paused:
+        return redirect(f"{reverse('orders')}?status=paused")
+    return redirect("orders")
 
 
 @staff_required
@@ -413,7 +440,7 @@ def outbound(request, line_id):
             messages.warning(request, f"已从 {movement.warehouse.name} 出库 {-movement.quantity_change} 件；ERP 回填失败，系统将自动重试，请在出入库流水查看原因")
     except (StockError, Warehouse.DoesNotExist, OrderLine.DoesNotExist) as exc:
         messages.error(request, str(exc) if isinstance(exc, StockError) else "订单商品或仓库不存在")
-    return redirect("orders")
+    return _after_order_action(request)
 
 
 @staff_required
@@ -428,10 +455,9 @@ def batch_order_outbound(request):
             messages.success(request, f"{summary}；国内快递单号已回填 ERP")
         else:
             messages.warning(request, f"{summary}；{len(movements) - synced_count} 条 ERP 回填失败，系统将自动重试，请在出入库流水查看原因")
-        return redirect("orders")
     except (ValueError, TypeError, StockError, Warehouse.DoesNotExist, OrderLine.DoesNotExist) as exc:
         messages.error(request, str(exc) if isinstance(exc, StockError) else "批量出库数据无效")
-        return redirect("orders")
+    return _after_order_action(request)
 
 
 @staff_required
@@ -502,8 +528,8 @@ def skip_order_line(request, line_id):
         line.is_skipped = True
         line.save(update_fields=["is_skipped"])
         messages.success(request, "已暂不处理")
-        return redirect(f"{reverse('orders')}?status=paused")
-    return redirect("orders")
+        return _after_order_action(request, paused=True)
+    return _after_order_action(request)
 
 
 @staff_required
@@ -516,7 +542,7 @@ def resume_order_line(request, line_id):
         line.is_skipped = False
         line.save(update_fields=["is_skipped"])
         messages.success(request, "已继续处理")
-    return redirect("orders")
+    return _after_order_action(request)
 
 
 @staff_required

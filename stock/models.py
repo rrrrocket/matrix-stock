@@ -73,6 +73,7 @@ class ExternalOrder(models.Model):
     status = models.CharField("状态", max_length=16, choices=Status.choices, default=Status.OPEN)
     order_sku_count = models.PositiveIntegerField("原订单 SKU 种数", default=0)
     matched_sku_count = models.PositiveIntegerField("自有仓备货 SKU 种数", default=0)
+    original_items = models.JSONField("原订单商品清单", default=list, blank=True)
     snapshot_version = models.PositiveBigIntegerField("ERP快照版本", default=0)
     ordered_at = models.DateTimeField("下单时间", null=True, blank=True)
     received_at = models.DateTimeField(auto_now_add=True)
