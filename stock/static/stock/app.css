@@ -30,13 +30,21 @@ input[type="number"][name="unit_cost"]{-moz-appearance:textfield;appearance:text
 @media(max-width:1100px){.order-summary{flex:0 1 auto;width:100%}}
 a.order-scope:is(:hover,:focus-visible){background:#deedff;text-decoration:none}
 a.order-scope.attention:is(:hover,:focus-visible){background:#ffe8bc}
-.pending-order{padding:16px 0;font-size:13px;overflow-wrap:anywhere}
+.pending-order{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:12px;padding:16px 0;font-size:13px;overflow-wrap:anywhere}
 .pending-order+.pending-order{border-top:1px solid #edf1f5}
 .pending-order:first-child{padding-top:0}
 .pending-order:last-child{padding-bottom:0}
 .pending-order header,.pending-product{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
 .pending-order header>a,.pending-product strong{white-space:nowrap}
-.pending-product{margin-top:10px}
+.pending-order>.order-photo-wrap:first-child{grid-row:1/4}
+.pending-order>.order-photo-wrap:not(:first-child){margin-top:10px}
+.pending-product{margin-top:10px;align-self:center;flex-wrap:wrap;gap:4px 12px}
+.pending-order .order-title{min-width:0}
+.pending-order .order-title .pill{white-space:normal}
+@media(max-width:600px){
+  .pending-order .order-photo-button,.pending-order .order-photo-empty{width:48px;height:48px}
+  .pending-order header{flex-wrap:wrap;gap:6px 12px}
+}
 .pending-product a{color:inherit;font-weight:600}
 .pending-product strong{font-variant-numeric:tabular-nums}
 .order-heading{overflow-wrap:anywhere;flex-wrap:wrap}

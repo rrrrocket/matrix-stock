@@ -815,6 +815,11 @@ class StockFlowTests(TestCase):
         order_page = self.client.get(reverse("orders"))
         self.assertContains(order_page, 'data-order-image="https://example.test/main.jpg"')
         self.assertNotContains(order_page, "测试商品")
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertContains(dashboard, 'data-order-image="https://example.test/main.jpg"', count=1)
+        self.assertContains(dashboard, 'id="order-image-preview"', count=1)
+        html = dashboard.content.decode()
+        self.assertLess(html.index('data-order-image='), html.index('<b>posting-1</b>'))
         self.payload["version"] = 1
         self.payload["items"][0]["image_url"] = "javascript:alert(1)"
         upsert_external_order(self.payload, owner_id=self.user.pk)
@@ -952,7 +957,8 @@ class StockFlowTests(TestCase):
         record_inbound(warehouse_id=self.a.pk, sku="SKU-2", quantity=4, operator=self.user)
         for index in range(9):
             payload = dict(self.payload, order_id=f"FULL-{index}", order_sku_count=2, matched_sku_count=2,
-                           items=[{"sku": "SKU-1", "quantity": 1}, {"sku": "SKU-2", "quantity": 3}])
+                           items=[{"sku": "SKU-1", "quantity": 1, "image_url": "https://example.test/1.jpg"},
+                                  {"sku": "SKU-2", "quantity": 3}])
             latest, _ = upsert_external_order(payload, owner_id=self.user.pk)
         dashboard = self.client.get(reverse("dashboard"))
         self.assertEqual(dashboard.context["pending_order_count"], 9)
@@ -962,6 +968,8 @@ class StockFlowTests(TestCase):
         self.assertContains(dashboard, "FULL-8", count=1)
         self.assertNotContains(dashboard, "FULL-0")
         self.assertContains(dashboard, 'class="pending-product"', count=16)
+        self.assertContains(dashboard, 'data-order-image="https://example.test/1.jpg"', count=8)
+        self.assertContains(dashboard, 'class="order-photo-empty"', count=8)
         url = reverse("order_detail", args=[latest.pk])
         self.assertContains(dashboard, f'class="pill order-scope" href="{url}"')
         for line in latest.lines.all():

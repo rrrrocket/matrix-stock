@@ -27,5 +27,5 @@
   </form><form method="post" action="{% url 'skip_order_line' line.id %}">{% csrf_token %}{% if detail %}<input type="hidden" name="detail_id" value="{{ detail.pk }}">{% endif %}<button class="text-button" type="submit">暂不处理</button></form></div>{% endif %}
   </article>{% empty %}<div class="empty">暂无符合条件的订单商品</div>{% endfor %}</div>
 </section>
-<dialog id="order-image-preview" class="order-image-preview" aria-label="商品主图预览"><button type="button" class="order-image-close" data-close-order-image aria-label="关闭图片预览">×</button><img alt=""></dialog>
+{% include "stock/order_image_preview.html" %}
 {% endblock %}

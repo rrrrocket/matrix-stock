@@ -23,6 +23,7 @@
         {% with order=group.grouper %}
           {% url 'order_detail' order.pk as detail_url %}
           <article class="pending-order">
+            {% include "stock/order_photo.html" with line=group.list.0 %}
             <header>
               <div class="order-title">
                 <a href="{{ detail_url }}"><b>{{ order.external_order_id }}</b></a>
@@ -32,6 +33,7 @@
             </header>
             <div class="order-meta">{{ order.store_name }} · 下单时间 {{ order.ordered_at|date:"Y-m-d H:i"|default:"—" }}</div>
             {% for line in group.list %}
+              {% if not forloop.first %}{% include "stock/order_photo.html" %}{% endif %}
               <div class="pending-product">
                 <div>
                   <a href="{{ detail_url }}#line-{{ line.pk }}">{{ line.sku }}</a>
@@ -53,4 +55,5 @@
     {% if recent_movements %}<div class="compact-list">{% for movement in recent_movements %}<div class="compact-row"><div><b>{{ movement.item.sku }}</b><span>{{ movement.warehouse.name }} · {{ movement.get_movement_type_display }}</span></div><div class="right"><strong class="{% if movement.quantity_change > 0 %}positive{% else %}negative{% endif %}">{{ movement.quantity_change|stringformat:'+d' }}</strong><small>{{ movement.created_at|date:'m-d H:i' }}</small></div></div>{% endfor %}</div>{% else %}<div class="empty">还没有出入库记录</div>{% endif %}
   </section>
 </div>
+{% include "stock/order_image_preview.html" %}
 {% endblock %}
