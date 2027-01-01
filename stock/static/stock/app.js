@@ -166,6 +166,8 @@ document.addEventListener("stock:search-updated", (event) => {
 });
 
 const inventoryInlineFields = {
+  "inventory-sku-form": { input: "sku", original: "expected_sku", result: "sku" },
+  "outbound-tracking-form": { input: "tracking_number", original: null, result: "tracking_number" },
   "inventory-quantity-form": { input: "new_quantity", original: "expected_quantity", result: "quantity" },
   "inventory-cost-form": { input: "unit_cost", original: null, result: "unit_cost" },
   "inventory-note-form": { input: "note", original: "expected_note", result: "note" },
@@ -259,9 +261,25 @@ document.addEventListener("submit", async (event) => {
     const display = form.querySelector(".inventory-inline-value");
     if (display) display.textContent = saved || "—";
     const updatedCell = form.closest("tr")?.lastElementChild;
-    if (updatedCell) updatedCell.textContent = result.updated_at;
+    if (updatedCell && result.updated_at) updatedCell.textContent = result.updated_at;
+    if (field.input === "sku") {
+      for (const peer of document.querySelectorAll(".inventory-sku-form")) {
+        if (peer === form || peer.action !== form.action) continue;
+        peer.elements.expected_sku.value = saved;
+        if (!peer.classList.contains("is-editing")) peer.elements.sku.value = saved;
+        peer.querySelector(".inventory-inline-value").textContent = saved;
+      }
+    }
+    if (field.input === "tracking_number") {
+      form.elements.tracking_version.value = result.tracking_version;
+      display.setAttribute("aria-label", "双击修改已出库快递单号 " + saved);
+      // The movement table also contains callback status, failure detail and retry controls.
+      if (form.closest("#movement-results")) {
+        document.querySelector('[data-live-target="movement-results"]')?.requestSubmit();
+      }
+    }
     finishInventoryInlineEdit(form);
-    showInlineToast(result.message, "success");
+    showInlineToast(result.message, result.synced === false ? "warning" : "success");
   } catch (error) {
     showInlineToast(error.message || "保存失败，请重试", "error");
   } finally {

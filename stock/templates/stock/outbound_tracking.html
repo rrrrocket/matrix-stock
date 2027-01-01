@@ -1,0 +1,7 @@
+<form method="post" action="{% url 'edit_outbound_tracking' movement.pk %}" class="outbound-tracking-form inventory-inline-form">
+  {% csrf_token %}
+  <input type="hidden" name="tracking_version" value="{{ movement.tracking_version }}">
+  <span class="inventory-inline-value" tabindex="0" role="button" aria-label="双击修改已出库快递单号 {{ movement.tracking_number }}" title="双击修改已出库快递单号">{{ movement.tracking_number|default:"补填单号" }}</span>
+  <input name="tracking_number" maxlength="200" value="{{ movement.tracking_number }}" aria-label="已出库快递单号" autocomplete="off" required>
+  <button type="submit" class="text-button" disabled>保存</button>
+</form>

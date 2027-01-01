@@ -14,7 +14,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
+from django.db.models import Prefetch, Count, DecimalField, ExpressionWrapper, F, Q, Sum
 from django.db import transaction
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -25,6 +25,7 @@ from django.utils import timezone
 
 from .models import ErpLinkGrant, ExternalOrder, OrderLine, OutboundDocument, StockBalance, StockExpiryAlert, StockItem, StockMovement, StockNotificationSettings, Warehouse
 from .forms import StockRegistrationForm
+from .services import correct_outbound_tracking, rename_inventory_item
 from .services import StockError, adjust_stock, parse_cost, parse_expiry_date, record_batch_inbound, record_inbound, record_manual_outbound, record_outbound, record_batch_order_outbound, save_tracking_draft, upsert_external_order
 from .erp_callback import send_outbound_callback
 from .notifications import parse_expiry_reminder_days
@@ -62,7 +63,12 @@ def _inventory_rows(owner, query="", warehouse_id=""):
 
 
 def _order_lines(owner, status_filter="open", query="", *, order=None):
-    lines = OrderLine.objects.select_related("order").defer("order__original_items").filter(
+    outbound_rows = StockMovement.objects.filter(
+        movement_type=StockMovement.Type.OUTBOUND, warehouse__owner=owner,
+    ).select_related("warehouse")
+    lines = OrderLine.objects.prefetch_related(
+        Prefetch("movements", queryset=outbound_rows, to_attr="outbound_rows"),
+    ).select_related("order").defer("order__original_items").filter(
         order__owner=owner, is_present=True,
     )
     if order is not None:
@@ -429,6 +435,40 @@ def _after_order_action(request, *, paused=False):
 
 @staff_required
 @require_POST
+def edit_outbound_tracking(request, movement_id):
+    try:
+        movement, changed = correct_outbound_tracking(
+            operator=request.user, movement_id=movement_id,
+            value=request.POST.get("tracking_number"), version=request.POST.get("tracking_version"),
+        )
+    except StockMovement.DoesNotExist:
+        return JsonResponse({"error": "出库记录不存在"}, status=404)
+    except StockError as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
+    synced = send_outbound_callback(movement.pk) if changed else bool(movement.erp_callback_sent_at)
+    return JsonResponse({
+        "tracking_number": movement.tracking_number, "tracking_version": movement.tracking_version,
+        "synced": synced, "message": "单号已更新并回填 ERP" if synced else "单号已保存，ERP 回填待重试",
+    })
+
+
+@staff_required
+@require_POST
+def edit_inventory_sku(request, item_id):
+    try:
+        item = rename_inventory_item(
+            operator=request.user, item_id=item_id, expected_sku=request.POST.get("expected_sku"),
+            value=request.POST.get("sku"),
+        )
+    except StockItem.DoesNotExist:
+        return JsonResponse({"error": "库存商品不存在"}, status=404)
+    except StockError as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
+    return JsonResponse({"sku": item.sku, "message": "各仓货号已更新，请核对 ERP 货号映射"})
+
+
+@staff_required
+@require_POST
 def tracking_draft(request, line_id):
     try:
         saved = save_tracking_draft(
@@ -585,7 +625,7 @@ def movements(request):
         else:
             rows = rows.filter(erp_callback_sent_at__isnull=False)
     if query:
-        rows = rows.filter(Q(item__sku__icontains=query) | Q(order_line__order__external_order_id__icontains=query))
+        rows = rows.filter(Q(item__sku__icontains=query) | Q(tracking_number__icontains=query) | Q(order_line__order__external_order_id__icontains=query))
     return render(request, "stock/movements.html", {
         "active_nav": "movements", "movements": rows[:300], "query": query, "callback_filter": callback_filter,
     })

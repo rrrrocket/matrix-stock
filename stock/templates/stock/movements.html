@@ -3,7 +3,7 @@
 <div class="page-heading"><h1>出入库流水</h1></div>
 <section class="card panel">
   <form method="get" class="filter-row" data-live-search data-live-target="movement-results">
-    <input name="q" value="{{ query }}" aria-label="搜索货号或订单">
+    <input name="q" value="{{ query }}" aria-label="搜索货号、订单或物流单号">
     <select name="callback" aria-label="筛选 ERP 回填状态">
       <option value="" {% if not callback_filter %}selected{% endif %}>全部回填状态</option>
       <option value="failed" {% if callback_filter == 'failed' %}selected{% endif %}>回填失败</option>
@@ -20,7 +20,9 @@
       <td>{{ movement.warehouse.name }}</td>
       <td><b>{{ movement.item.sku }}</b></td>
       <td>{% if movement.order_line %}{{ movement.order_line.order.external_order_id }}{% else %}—{% endif %}</td>
-      <td>{{ movement.tracking_number|default:'—' }}</td>
+      <td>{% if movement.movement_type == 'outbound' and movement.order_line_id %}
+        {% include "stock/outbound_tracking.html" %}
+      {% else %}{{ movement.tracking_number|default:'—' }}{% endif %}</td>
       <td>{% if movement.movement_type == 'outbound' %}
         {% if movement.erp_callback_sent_at %}<span class="pill success">已回填</span>
         {% elif movement.erp_callback_attempts %}<span class="pill error">回填失败</span><details class="callback-error"><summary>查看原因</summary><div>{{ movement.erp_callback_error|default:'ERP 未确认回填结果' }}</div>{% if movement.erp_callback_next_attempt_at %}<small>下次重试：{{ movement.erp_callback_next_attempt_at|date:'m-d H:i' }}</small>{% endif %}</details>

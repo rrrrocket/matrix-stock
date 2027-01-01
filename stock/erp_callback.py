@@ -18,6 +18,8 @@ def send_outbound_callback(movement_id, *, force=False):
         return True
     if movement.movement_type != StockMovement.Type.OUTBOUND or not movement.order_line_id or not movement.tracking_number:
         return False
+    # A slower callback must never acknowledge a subsequent correction.
+    revision = StockMovement.objects.filter(pk=movement.pk, tracking_version=movement.tracking_version)
     url = os.environ.get('STOCK_ERP_CALLBACK_URL', '').strip()
     key = os.environ.get('STOCK_ERP_API_KEY', '')
     try:
@@ -32,6 +34,7 @@ def send_outbound_callback(movement_id, *, force=False):
             'warehouse_sku': movement.order_line.sku,
             'quantity': -movement.quantity_change,
             'tracking_number': movement.tracking_number,
+            'tracking_version': movement.tracking_version,
         }
         outgoing = request.Request(
             url, data=json.dumps(payload, ensure_ascii=False).encode(), method='POST',
@@ -62,17 +65,15 @@ def send_outbound_callback(movement_id, *, force=False):
             except (ValueError, AttributeError, OSError):
                 pass
         attempts = movement.erp_callback_attempts + 1
-        movement.erp_callback_attempts = attempts
-        movement.erp_callback_sent_at = None
-        movement.erp_callback_next_attempt_at = timezone.now() + timedelta(seconds=min(30 * 2 ** min(attempts, 7), 3600))
-        movement.erp_callback_error = error[:500]
-        movement.save(update_fields=['erp_callback_sent_at', 'erp_callback_attempts', 'erp_callback_next_attempt_at', 'erp_callback_error'])
+        revision.filter(erp_callback_sent_at=movement.erp_callback_sent_at).update(
+            erp_callback_attempts=attempts, erp_callback_sent_at=None,
+            erp_callback_next_attempt_at=timezone.now() + timedelta(seconds=min(30 * 2 ** min(attempts, 7), 3600)),
+            erp_callback_error=error[:500],
+        )
         return False
-    movement.erp_callback_sent_at = timezone.now()
-    movement.erp_callback_next_attempt_at = None
-    movement.erp_callback_error = ''
-    movement.save(update_fields=['erp_callback_sent_at', 'erp_callback_next_attempt_at', 'erp_callback_error'])
-    return True
+    return bool(revision.update(
+        erp_callback_sent_at=timezone.now(), erp_callback_next_attempt_at=None, erp_callback_error='',
+    ))
 
 
 def dispatch_outbound_callbacks(limit=20):

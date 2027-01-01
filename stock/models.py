@@ -137,6 +137,7 @@ class StockMovement(models.Model):
     item = models.ForeignKey(StockItem, on_delete=models.PROTECT, related_name="movements")
     order_line = models.ForeignKey(OrderLine, on_delete=models.PROTECT, null=True, blank=True, related_name="movements")
     tracking_number = models.CharField("国内快递单号", max_length=200, blank=True)
+    tracking_version = models.PositiveIntegerField(default=0)
     erp_callback_sent_at = models.DateTimeField(null=True, blank=True)
     erp_callback_attempts = models.PositiveIntegerField(default=0)
     erp_callback_next_attempt_at = models.DateTimeField(null=True, blank=True)

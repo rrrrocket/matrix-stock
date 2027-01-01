@@ -9,7 +9,7 @@ from zipfile import BadZipFile
 from urllib.parse import urlsplit
 
 from openpyxl import load_workbook
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import F, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -177,6 +177,49 @@ def _tracking_number(value, *, allow_empty=False):
     if (not number and not allow_empty) or len(number) > 200 or any(ord(char) < 32 for char in number):
         raise StockError("请填写有效的国内快递单号（最多200字符）")
     return number
+
+
+@transaction.atomic
+def correct_outbound_tracking(*, operator, movement_id, value, version):
+    number = _tracking_number(value)
+    movement = StockMovement.objects.select_for_update().get(
+        pk=movement_id, warehouse__owner=operator, order_line__order__owner=operator,
+        movement_type=StockMovement.Type.OUTBOUND,
+    )
+    if str(movement.tracking_version) != version:
+        raise StockError("快递单号已被修改，请刷新后核对")
+    if movement.tracking_number == number:
+        return movement, False
+    movement.tracking_number = number
+    movement.tracking_version += 1
+    movement.erp_callback_sent_at = movement.erp_callback_next_attempt_at = None
+    movement.erp_callback_attempts = 0
+    movement.erp_callback_error = ""
+    movement.save(update_fields=[
+        "tracking_number", "tracking_version", "erp_callback_sent_at", "erp_callback_attempts",
+        "erp_callback_next_attempt_at", "erp_callback_error",
+    ])
+    OutboundDocumentLine.objects.filter(movement=movement).update(tracking_number=number)
+    return movement, True
+
+
+@transaction.atomic
+def rename_inventory_item(*, operator, item_id, expected_sku, value):
+    sku = normalize_sku(value)
+    if any(ord(char) < 32 for char in sku):
+        raise StockError("货号不能包含控制字符")
+    item = StockItem.objects.select_for_update().get(pk=item_id, owner=operator)
+    if item.sku != expected_sku:
+        raise StockError("货号已被修改，请刷新后核对")
+    if item.sku == sku:
+        return item
+    # All warehouses reference this item. Order lines retain the SKU sent by ERP.
+    item.sku = sku
+    try:
+        item.save(update_fields=["sku"])
+    except IntegrityError as exc:
+        raise StockError("该货号已存在，不能合并库存") from exc
+    return item
 
 
 def save_tracking_draft(*, line_id, operator, value, version):

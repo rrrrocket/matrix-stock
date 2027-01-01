@@ -38,6 +38,58 @@ class StockFlowTests(TestCase):
             "items": [{"sku": "SKU-1", "name": "测试商品", "quantity": 5}],
         }
 
+    def test_rename_stock_item_is_account_scoped_and_preserves_balances(self):
+        self.client.force_login(self.user)
+        item = StockItem.objects.get(owner=self.user, sku="SKU-1")
+        url = reverse("edit_inventory_sku", args=[item.pk])
+        self.assertContains(self.client.get(reverse("inventory")), url, count=2)
+        StockItem.objects.create(owner=self.user, sku="EXISTS")
+        data = {"expected_sku": "SKU-1", "sku": "EXISTS"}
+        self.assertEqual(self.client.post(url, data).status_code, 409)
+        self.assertEqual(self.client.post(url, dict(data, sku=" ")).status_code, 409)
+        other = get_user_model().objects.create_user(username="other-rename", is_staff=True)
+        StockItem.objects.create(owner=other, sku="A 001")
+        saved = self.client.post(url, dict(data, sku=" A 001 "))
+        self.assertEqual(saved.json()["sku"], "A 001")
+        self.assertEqual(sorted(item.balances.values_list("on_hand", flat=True)), [3, 4])
+        self.assertEqual(self.client.post(url, dict(data, sku="stale")).status_code, 409)
+        self.client.force_login(other)
+        self.assertEqual(self.client.post(url, data).status_code, 404)
+
+    def test_tracking_correction_keeps_operation_and_does_not_deduct_twice(self):
+        order, _ = upsert_external_order(self.payload, owner_id=self.user.pk)
+        line = order.lines.get()
+        movement = record_outbound(line_id=line.pk, warehouse_id=self.a.pk, quantity=2,
+                                   tracking_number="OLD", operator=self.user, operation_id=uuid.uuid4())
+        self.client.force_login(self.user)
+        url = reverse("edit_outbound_tracking", args=[movement.pk])
+        for page in (reverse("movements"), reverse("order_detail", args=[order.pk])):
+            self.assertContains(self.client.get(page), url)
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        response.__enter__.return_value.read.return_value = b'{"id":1,"created":false}'
+        with patch.dict(os.environ, STOCK_ERP_CALLBACK_URL="https://erp.test/callback", STOCK_ERP_API_KEY="test"), \
+                patch("stock.erp_callback.request.urlopen", return_value=response) as post:
+            self.assertTrue(send_outbound_callback(movement.pk))
+            data = {"tracking_number": " NEW ", "tracking_version": 0}
+            self.assertTrue(self.client.post(url, data).json()["synced"])
+            payload = json.loads(post.call_args.args[0].data)
+            self.assertEqual(payload["operation_id"], str(movement.operation_id))
+            self.assertEqual((payload["tracking_number"], payload["tracking_version"]), ("NEW", 1))
+            self.assertEqual(self.client.post(url, data).status_code, 409)
+            self.assertEqual(self.client.post(url, dict(data, tracking_version=1, tracking_number="")).status_code, 409)
+            self.assertEqual(post.call_count, 2)
+            post.side_effect = OSError("offline")
+            self.assertFalse(self.client.post(url, dict(data, tracking_version=1, tracking_number="FINAL")).json()["synced"])
+        movement.refresh_from_db()
+        self.assertEqual(movement.tracking_number, "FINAL")
+        self.assertIsNone(movement.erp_callback_sent_at)
+        self.assertIsNotNone(movement.erp_callback_next_attempt_at)
+        self.assertEqual(line.movements.count(), 1)
+        self.assertEqual(StockBalance.objects.get(warehouse=self.a).on_hand, 1)
+        self.client.force_login(get_user_model().objects.create_user(username="other-tracking", is_staff=True))
+        self.assertEqual(self.client.post(url, data).status_code, 404)
+
     def test_cost_average_and_manual_document_snapshot(self):
         balance = StockBalance.objects.get(warehouse=self.a, item__sku="SKU-1")
         balance.avg_unit_cost = Decimal("10.0000")

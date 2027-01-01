@@ -59,3 +59,9 @@ a.order-scope.attention:is(:hover,:focus-visible){background:#ffe8bc}
   .original-item .order-photo-wrap{grid-row:span 2}
   .original-item .pill{grid-column:2/4;justify-self:start}
 }
+
+.outbound-parcel{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:8px;color:#52677e;font-size:13px}
+.outbound-tracking-form{min-width:150px;max-width:100%}
+.outbound-tracking-form .inventory-inline-value{color:#1868c0;font-weight:600;white-space:normal;cursor:pointer}
+.outbound-tracking-form input[name="tracking_number"]{width:210px;max-width:100%}
+.inventory-sku-form input[name="sku"]{width:100%}
